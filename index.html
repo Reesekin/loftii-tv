@@ -19,13 +19,14 @@ html, body { width: 100%; height: 100%; margin: 0; background: #000; overflow: h
 // v video, n goes up when someone picks another moment, p playing, t seconds in, l loop, s sound 0 to 100.
 // The same text typed as key presses, ending in ;, works too.
 //
-// It answers in the page's title: LTV1 session state time length error name
+// It answers in the page's title: LTV1 session state time length error name (error -1: playing, but without sound)
 (function () {
 	'use strict';
 	var session = Math.random().toString(36).slice(2, 8);
 	var want = null, wanted = 0;           // the last order, and when it came
 	var player = null, ready = false, apiReady = false, mayStart = false, error = 0, shown = '';
 	var lastSeek = -1e9, wait = 4000, lastTry = -1e9, lastTime = -1, movedAt = 0, hurry = false;
+	var stuckAt = 0, quiet = false;        // since when it won't start, and whether we muted it to get it going
 
 	function now() { return performance.now(); }
 	function num(text, low, high) { var v = parseFloat(text); return isFinite(v) ? Math.min(high, Math.max(low, v)) : low; }
@@ -39,7 +40,7 @@ html, body { width: 100%; height: 100%; margin: 0; background: #000; overflow: h
 		want = next;
 		wanted = now();
 		if (other) {
-			error = 0; hurry = true; wait = 4000; lastSeek = -1e9; lastTime = -1;
+			error = 0; stuckAt = now(); hurry = true; wait = 4000; lastSeek = -1e9; lastTime = -1;
 			if (ready) player.cueVideoById(id, Math.max(0, next.t));
 			else make();
 		}
@@ -72,6 +73,10 @@ html, body { width: 100%; height: 100%; margin: 0; background: #000; overflow: h
 		var run = want.play && t >= 0 && !over;
 
 		if (time !== lastTime) { lastTime = time; movedAt = now(); }
+		if (!run || state === 1 || state === 3) stuckAt = now();
+		// Browsers may refuse to start a video with sound before a click, but not one without.
+		if (run && !quiet && now() - stuckAt > 9000) { quiet = true; player.mute(); }
+		if (quiet && navigator.userActivation && navigator.userActivation.hasBeenActive) { quiet = false; player.unMute(); player.setVolume(want.sound); }
 		if (run && state !== 1 && state !== 3 && now() - lastTry > 1500) { lastTry = now(); player.playVideo(); }
 		if (!run && (state === 1 || state === 3)) player.pauseVideo();
 		if (length <= 0 || over) return;
@@ -96,7 +101,7 @@ html, body { width: 100%; height: 100%; margin: 0; background: #000; overflow: h
 			state = player.getPlayerState(); time = player.getCurrentTime() || 0; length = data.isLive ? 0 : player.getDuration() || 0;
 			name = String(data.title || '').replace(/\s+/g, ' ').slice(0, 80);
 		}
-		var text = ['LTV1', session, state, time.toFixed(1), length.toFixed(1), error, name].join(' ');
+		var text = ['LTV1', session, state, time.toFixed(1), length.toFixed(1), error || (quiet ? -1 : 0), name].join(' ');
 		if (text !== shown) { shown = text; document.title = text; }
 	}
 
