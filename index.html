@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>TV</title>
+<style>
+html, body { width: 100%; height: 100%; margin: 0; background: #000; overflow: hidden; }
+#player { width: 100%; height: 100%; border: 0; display: block; }
+</style>
+</head>
+<body>
+<div id="player"></div>
+<script>
+// The YouTube screen of the in-game TV. It shows YouTube's own player and nothing on top of it.
+//
+// The game tells it what to do with the part of the address after #, for example
+//     #v=VIDEOID&n=3&p=1&t=83.2&l=0&s=40
+// v video, n goes up when someone picks another moment, p playing, t seconds in, l loop, s sound 0 to 100.
+// The same text typed as key presses, ending in ;, works too.
+//
+// It answers in the page's title: LTV1 session state time length error name
+(function () {
+	'use strict';
+	var session = Math.random().toString(36).slice(2, 8);
+	var want = null, wanted = 0;           // the last order, and when it came
+	var player = null, ready = false, apiReady = false, mayStart = false, error = 0, shown = '';
+	var lastSeek = -1e9, wait = 4000, lastTry = -1e9, lastTime = -1, movedAt = 0, hurry = false;
+
+	function now() { return performance.now(); }
+	function num(text, low, high) { var v = parseFloat(text); return isFinite(v) ? Math.min(high, Math.max(low, v)) : low; }
+
+	function order(text) {
+		var q = new URLSearchParams(text), id = q.get('v') || '';
+		if (!/^[A-Za-z0-9_-]{11}$/.test(id)) return;
+		var next = { id: id, n: q.get('n') || '', play: q.get('p') === '1', t: num(q.get('t'), -60, 86400), loop: q.get('l') === '1', sound: num(q.get('s'), 0, 100) };
+		var other = !want || want.id !== next.id;
+		if (!other && want.n !== next.n) hurry = true;
+		want = next;
+		wanted = now();
+		if (other) {
+			error = 0; hurry = true; wait = 4000; lastSeek = -1e9; lastTime = -1;
+			if (ready) player.cueVideoById(id, Math.max(0, next.t));
+			else make();
+		}
+		if (ready) player.setVolume(want.sound);
+	}
+
+	function make() {
+		if (player || !want || !apiReady || !mayStart) return;
+		player = new YT.Player('player', {
+			width: '100%', height: '100%', videoId: want.id,
+			playerVars: { autoplay: 0, controls: 0, disablekb: 1, rel: 0, playsinline: 1, start: Math.max(0, Math.floor(want.t)), origin: location.origin },
+			events: {
+				onReady: function () { ready = true; player.setVolume(want.sound); if (player.getVideoData().video_id && player.getVideoData().video_id !== want.id) player.cueVideoById(want.id); },
+				onError: function (e) { error = e.data || 5; }
+			}
+		});
+	}
+
+	function where(length) {
+		var t = want.t + (want.play ? (now() - wanted) / 1000 : 0);
+		if (length > 0 && t >= 0) t = want.loop ? t % length : Math.min(t, length);
+		return t;
+	}
+
+	function step() {
+		if (!ready || !want || error) return;
+		var state = player.getPlayerState(), length = player.getDuration() || 0, time = player.getCurrentTime() || 0, t = where(length);
+		if (player.getVideoData().isLive) length = 0;
+		var over = !want.loop && length > 0 && t >= length - 0.1;
+		var run = want.play && t >= 0 && !over;
+
+		if (time !== lastTime) { lastTime = time; movedAt = now(); }
+		if (run && state !== 1 && state !== 3 && now() - lastTry > 1500) { lastTry = now(); player.playVideo(); }
+		if (!run && (state === 1 || state === 3)) player.pauseVideo();
+		if (length <= 0 || over) return;
+
+		// Playing but standing still is an ad (or loading): leave it alone, and catch up after.
+		if (run && (state !== 1 || now() - movedAt > 700) && !hurry) return;
+		if (run && state !== 1 && state !== 3 && state !== 2) return;
+		var off = Math.max(0, t) - time;
+		if (want.loop && Math.abs(off) > length / 2) off -= Math.sign(off) * length;
+		if (Math.abs(off) < (run ? 1.5 : 0.5)) { hurry = false; if (now() - lastSeek > 15000) wait = 4000; return; }
+		if (!hurry && (!run || now() - lastSeek < wait)) return;
+		if (!hurry) wait = Math.min(wait * 2, 30000);
+		hurry = false;
+		lastSeek = now();
+		player.seekTo(Math.max(0, t), true);
+	}
+
+	function tell() {
+		var state = -2, time = 0, length = 0, name = '';
+		if (ready) {
+			var data = player.getVideoData() || {};
+			state = player.getPlayerState(); time = player.getCurrentTime() || 0; length = data.isLive ? 0 : player.getDuration() || 0;
+			name = String(data.title || '').replace(/\s+/g, ' ').slice(0, 80);
+		}
+		var text = ['LTV1', session, state, time.toFixed(1), length.toFixed(1), error, name].join(' ');
+		if (text !== shown) { shown = text; document.title = text; }
+	}
+
+	// The game clicks once when this page opens: browsers only allow sound after a click.
+	function start() { mayStart = true; make(); }
+	addEventListener('pointerdown', start);
+	setTimeout(start, 2500);
+
+	addEventListener('hashchange', function () { order(location.hash.slice(1)); });
+	var typed = '';
+	addEventListener('keypress', function (e) {
+		if (e.key === ';') { order(typed); typed = ''; }
+		else if (e.key.length === 1 && typed.length < 300) typed += e.key;
+	});
+
+	window.onYouTubeIframeAPIReady = function () { apiReady = true; make(); };
+	order(location.hash.slice(1));
+	tell();
+	setInterval(function () { step(); tell(); }, 250);
+
+	var api = document.createElement('script');
+	api.src = 'https://www.youtube.com/iframe_api';
+	api.onerror = function () { error = 1001; };
+	document.head.appendChild(api);
+})();
+</script>
+</body>
+</html>
