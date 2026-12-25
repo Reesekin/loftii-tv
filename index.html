@@ -19,7 +19,8 @@ html, body { width: 100%; height: 100%; margin: 0; background: #000; overflow: h
 // v video, n goes up when someone picks another moment, p playing, t seconds in, l loop, s sound 0 to 100.
 // The same text typed as key presses, ending in ;, works too.
 //
-// It answers in the page's title: LTV1 session state time length error name (error -1: playing without sound, -2: the browser is waiting for a click)
+// It answers in the page's title: LTV1 session state time length error name (error -1: playing without sound, -2: the browser is waiting for a click,
+// -3: YouTube's player broke and we're starting it again where it was)
 (function () {
 	'use strict';
 	var session = Math.random().toString(36).slice(2, 8);
@@ -27,6 +28,8 @@ html, body { width: 100%; height: 100%; margin: 0; background: #000; overflow: h
 	var player = null, ready = false, apiReady = false, mayStart = false, error = 0, shown = '';
 	var lastSeek = -1e9, wait = 4000, lastTry = -1e9, lastTime = -1, movedAt = 0, hurry = false;
 	var blockedAt = 0, quiet = false;      // since when the browser holds it back, and whether we muted it to get it going
+
+	var again = 0, tries = 0, brokeAt = 0, longest = 0;   // starting again after the player broke
 
 	function now() { return performance.now(); }
 	function num(text, low, high) { var v = parseFloat(text); return isFinite(v) ? Math.min(high, Math.max(low, v)) : low; }
@@ -40,7 +43,7 @@ html, body { width: 100%; height: 100%; margin: 0; background: #000; overflow: h
 		want = next;
 		wanted = now();
 		if (other) {
-			error = 0; blockedAt = 0; lastTry = -1e9; hurry = true; wait = 4000; lastSeek = -1e9; lastTime = -1;
+			error = 0; clearTimeout(again); again = 0; tries = 0; longest = 0; blockedAt = 0; lastTry = -1e9; hurry = true; wait = 4000; lastSeek = -1e9; lastTime = -1;
 			if (ready) player.cueVideoById(id, Math.max(0, next.t));
 			else make();
 		}
@@ -55,9 +58,25 @@ html, body { width: 100%; height: 100%; margin: 0; background: #000; overflow: h
 			events: {
 				onReady: function () { ready = true; player.setVolume(want.sound); if (player.getVideoData().video_id && player.getVideoData().video_id !== want.id) player.cueVideoById(want.id); },
 				onAutoplayBlocked: function () { if (!blockedAt) blockedAt = now(); },
-				onError: function (e) { error = e.data || 5; }
+				onError: function (e) { broke(e.data); }
 			}
 		});
+	}
+
+	// 2, 100, 101, 150 and 153 are about the video or our page: trying again won't help. The rest (5) usually passes.
+	function broke(code) {
+		if ([2, 100, 101, 150, 153].indexOf(code) >= 0) { error = code; return; }
+		if (again) return;
+		if (now() - brokeAt > 60000) tries = 0;
+		brokeAt = now();
+		if (tries >= 4) { error = code || 5; return; }
+		var id = want.id;
+		again = setTimeout(function () {
+			again = 0;
+			if (want.id !== id) return;
+			lastTry = now(); lastSeek = now(); lastTime = -1; hurry = false;
+			player.loadVideoById({ videoId: id, startSeconds: Math.max(0, where(longest)) });
+		}, [500, 2000, 5000, 10000][tries++]);
 	}
 
 	function where(length) {
@@ -67,9 +86,10 @@ html, body { width: 100%; height: 100%; margin: 0; background: #000; overflow: h
 	}
 
 	function step() {
-		if (!ready || !want || error) return;
+		if (!ready || !want || error || again) return;
 		var state = player.getPlayerState(), length = player.getDuration() || 0, time = player.getCurrentTime() || 0, t = where(length);
 		if (player.getVideoData().isLive) length = 0;
+		if (length > 0) longest = length;
 		var over = !want.loop && length > 0 && t >= length - 0.1;
 		var run = want.play && t >= 0 && !over;
 
@@ -103,7 +123,7 @@ html, body { width: 100%; height: 100%; margin: 0; background: #000; overflow: h
 			state = player.getPlayerState(); time = player.getCurrentTime() || 0; length = data.isLive ? 0 : player.getDuration() || 0;
 			name = String(data.title || '').replace(/\s+/g, ' ').slice(0, 80);
 		}
-		var text = ['LTV1', session, state, time.toFixed(1), length.toFixed(1), error || (quiet ? -1 : blockedAt ? -2 : 0), name].join(' ');
+		var text = ['LTV1', session, state, time.toFixed(1), length.toFixed(1), error || (again ? -3 : quiet ? -1 : blockedAt ? -2 : 0), name].join(' ');
 		if (text !== shown) { shown = text; document.title = text; }
 	}
 
